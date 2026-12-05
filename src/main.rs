@@ -937,6 +937,10 @@ struct App {
     connecting: bool,
     // 仪表盘模式
     dashboard_mode: bool,
+    // 天顶图窗口开关
+    show_skyplot: bool,
+    // NMEA 解析结果窗口开关
+    show_parse_result: bool,
 }
 
 impl App {
@@ -966,6 +970,8 @@ impl App {
             auto_scroll: true,
             connecting: false,
             dashboard_mode: false,
+            show_skyplot: false,
+            show_parse_result: true,
         };
         app.refresh_devices();
         app
@@ -1173,6 +1179,10 @@ impl eframe::App for App {
                 if ui.button(if self.dashboard_mode { "📊 详细视图" } else { "🚗 仪表盘" }).clicked() {
                     self.dashboard_mode = !self.dashboard_mode;
                 }
+
+                ui.separator();
+                ui.toggle_value(&mut self.show_skyplot, "🛰 天顶图");
+                ui.toggle_value(&mut self.show_parse_result, "📋 解析结果");
             });
 
             // 状态栏
@@ -1333,130 +1343,6 @@ impl eframe::App for App {
                         if g.declination != 0.0 {
                             ui.label(format!("磁偏角: {:.1}{}", g.declination, if g.declination_east { "E" } else { "W" }));
                         }
-                    });
-                });
-
-            ui.add_space(8.0);
-
-            // ----- 卫星天顶图 + 卫星列表 -----
-            ui.strong("卫星天顶图:");
-            egui::Frame::none()
-                .fill(egui::Color32::from_rgb(248, 248, 255))
-                .inner_margin(egui::Margin::same(8.0))
-                .rounding(4.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        // 左: 天顶图
-                        let size = egui::Vec2::new(260.0, 260.0);
-                        let (resp, painter) = ui.allocate_painter(size, egui::Sense::hover());
-                        let rect = resp.rect;
-                        let center = rect.center();
-                        let r = rect.width().min(rect.height()) / 2.0 - 10.0;
-
-                        // 背景圆 (地平线)
-                        painter.circle_stroke(center, r, egui::Stroke::new(1.0, egui::Color32::from_rgb(180, 180, 200)));
-                        // 内圈 30° 和 60°
-                        painter.circle_stroke(center, r * 2.0/3.0, egui::Stroke::new(0.5, egui::Color32::from_rgb(210, 210, 220)));
-                        painter.circle_stroke(center, r * 1.0/3.0, egui::Stroke::new(0.5, egui::Color32::from_rgb(210, 210, 220)));
-                        // 十字线
-                        painter.line_segment([egui::pos2(center.x - r, center.y), egui::pos2(center.x + r, center.y)], egui::Stroke::new(0.5, egui::Color32::from_rgb(210, 210, 220)));
-                        painter.line_segment([egui::pos2(center.x, center.y - r), egui::pos2(center.x, center.y + r)], egui::Stroke::new(0.5, egui::Color32::from_rgb(210, 210, 220)));
-                        // 方位标注
-                        let font = egui::FontId::new(10.0, egui::FontFamily::Proportional);
-                        let font_mono = egui::FontId::new(8.0, egui::FontFamily::Monospace);
-                        painter.text(egui::pos2(center.x, center.y - r - 12.0), egui::Align2::CENTER_BOTTOM, "N", font.clone(), egui::Color32::DARK_GRAY);
-                        painter.text(egui::pos2(center.x + r + 8.0, center.y), egui::Align2::CENTER_CENTER, "E", font.clone(), egui::Color32::DARK_GRAY);
-                        painter.text(egui::pos2(center.x, center.y + r + 4.0), egui::Align2::CENTER_TOP, "S", font.clone(), egui::Color32::DARK_GRAY);
-                        painter.text(egui::pos2(center.x - r - 8.0, center.y), egui::Align2::CENTER_CENTER, "W", font, egui::Color32::DARK_GRAY);
-
-                        // 画卫星
-                        for sat in &g.sats {
-                            // 极坐标转直角: 仰角 90=中心, 0=边缘
-                            let rad = (90.0 - sat.elevation) / 90.0 * r;
-                            let angle = (sat.azimuth - 90.0).to_radians(); // 0°=北, 顺时针
-                            let x = center.x + rad * angle.cos();
-                            let y = center.y + rad * angle.sin();
-                            let pos = egui::pos2(x as f32, y as f32);
-
-                            // 圆点大小随 SNR
-                            let dot_r = 3.0 + (sat.snr / 50.0) * 5.0;
-                            let color = if sat.used {
-                                sat.constellation.color()
-                            } else {
-                                sat.constellation.color().gamma_multiply(0.4)
-                            };
-                            painter.circle_filled(pos, dot_r, color);
-                            // 未使用的画空心圈
-                            if !sat.used {
-                                painter.circle_stroke(pos, dot_r, egui::Stroke::new(1.0, color));
-                            }
-                            // 标注 svid
-                            painter.text(pos + egui::vec2(dot_r + 2.0, -dot_r), egui::Align2::LEFT_BOTTOM, format!("{}", sat.svid), font_mono.clone(), egui::Color32::DARK_GRAY);
-                        }
-
-                        // 右: 卫星列表
-                        ui.vertical(|ui| {
-                            ui.strong("卫星列表:");
-                            egui::Grid::new("sat_grid").num_columns(5).striped(true).show(ui, |ui| {
-                                ui.label("SV");
-                                ui.label("仰角");
-                                ui.label("方位");
-                                ui.label("SNR");
-                                ui.label("用");
-                                ui.end_row();
-                                for sat in &g.sats {
-                                    ui.colored_label(sat.constellation.color(), format!("{}", sat.svid));
-                                    ui.label(format!("{:.0}°", sat.elevation));
-                                    ui.label(format!("{:.0}°", sat.azimuth));
-                                    ui.label(format!("{:.0}", sat.snr));
-                                    ui.label(if sat.used { "✓" } else { "" });
-                                    ui.end_row();
-                                }
-                            });
-                            // 图例
-                            ui.add_space(6.0);
-                            ui.separator();
-                            ui.strong("图例说明:");
-
-                            // 星座颜色
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("星座:");
-                                for c in [Const::Gps, Const::Glonass, Const::Beidou, Const::Galileo, Const::Qzss] {
-                                    ui.colored_label(c.color(), "●");
-                                    ui.label(c.label());
-                                }
-                            });
-
-                            // 卫星点样式
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("点样式:");
-                                ui.colored_label(egui::Color32::from_rgb(0, 200, 255), "●");
-                                ui.label("= 参与定位 (实心)");
-                                ui.colored_label(egui::Color32::from_rgba_premultiplied(0, 200, 255, 100), "○");
-                                ui.label("= 仅可见 (空心)");
-                            });
-
-                            // 点大小
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("点大小:");
-                                ui.colored_label(egui::Color32::GRAY, "·");
-                                ui.label("= 弱信号 (SNR 低)");
-                                ui.colored_label(egui::Color32::GRAY, "●");
-                                ui.label("= 强信号 (SNR 高)");
-                            });
-
-                            // 圆环含义
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("圆环:");
-                                ui.label("外圈=地平线(0°)  中圈=30°  内圈=60°  中心=天顶(90°)");
-                            });
-
-                            // 方位
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("方位:");
-                                ui.label("上=N(北)  右=E(东)  下=S(南)  左=W(西)");
-                            });
-                        });
                     });
                 });
 
@@ -1660,6 +1546,203 @@ impl eframe::App for App {
                     });
                 });
         });
+
+        // ---- 独立窗口: 卫星天顶图 (由用户打开) ----
+        if self.show_skyplot {
+            let g = &self.state.gps;
+            egui::Window::new("🛰 卫星天顶图")
+                .open(&mut self.show_skyplot)
+                .default_size(egui::vec2(620.0, 380.0))
+                .resizable(true)
+                .min_size(egui::vec2(360.0, 320.0))
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(egui::Color32::from_rgb(248, 248, 255))
+                        .inner_margin(egui::Margin::same(8.0))
+                        .rounding(4.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                // 左: 天顶图, 跟随窗口宽度自适应
+                                // 为右侧列表预留约 250 px, 剩余宽度给天顶图
+                                let avail_w = ui.available_width();
+                                let plot_w = (avail_w - 250.0).clamp(180.0, 600.0);
+                                let plot_h = (ui.available_height().min(340.0)).max(200.0);
+                                let size = egui::Vec2::new(plot_w, plot_h);
+                                let (resp, painter) = ui.allocate_painter(size, egui::Sense::hover());
+                                let rect = resp.rect;
+                                let center = rect.center();
+                                let r = rect.width().min(rect.height()) / 2.0 - 10.0;
+
+                                painter.circle_stroke(center, r, egui::Stroke::new(1.0, egui::Color32::from_rgb(180, 180, 200)));
+                                painter.circle_stroke(center, r * 2.0/3.0, egui::Stroke::new(0.5, egui::Color32::from_rgb(210, 210, 220)));
+                                painter.circle_stroke(center, r * 1.0/3.0, egui::Stroke::new(0.5, egui::Color32::from_rgb(210, 210, 220)));
+                                painter.line_segment([egui::pos2(center.x - r, center.y), egui::pos2(center.x + r, center.y)], egui::Stroke::new(0.5, egui::Color32::from_rgb(210, 210, 220)));
+                                painter.line_segment([egui::pos2(center.x, center.y - r), egui::pos2(center.x, center.y + r)], egui::Stroke::new(0.5, egui::Color32::from_rgb(210, 210, 220)));
+                                let font = egui::FontId::new(10.0, egui::FontFamily::Proportional);
+                                let font_mono = egui::FontId::new(8.0, egui::FontFamily::Monospace);
+                                painter.text(egui::pos2(center.x, center.y - r - 12.0), egui::Align2::CENTER_BOTTOM, "N", font.clone(), egui::Color32::DARK_GRAY);
+                                painter.text(egui::pos2(center.x + r + 8.0, center.y), egui::Align2::CENTER_CENTER, "E", font.clone(), egui::Color32::DARK_GRAY);
+                                painter.text(egui::pos2(center.x, center.y + r + 4.0), egui::Align2::CENTER_TOP, "S", font.clone(), egui::Color32::DARK_GRAY);
+                                painter.text(egui::pos2(center.x - r - 8.0, center.y), egui::Align2::CENTER_CENTER, "W", font, egui::Color32::DARK_GRAY);
+
+                                for sat in &g.sats {
+                                    let rad = (90.0 - sat.elevation) / 90.0 * r;
+                                    let angle = (sat.azimuth - 90.0).to_radians();
+                                    let x = center.x + rad * angle.cos();
+                                    let y = center.y + rad * angle.sin();
+                                    let pos = egui::pos2(x as f32, y as f32);
+                                    let dot_r = 3.0 + (sat.snr / 50.0) * 5.0;
+                                    let color = if sat.used {
+                                        sat.constellation.color()
+                                    } else {
+                                        sat.constellation.color().gamma_multiply(0.4)
+                                    };
+                                    painter.circle_filled(pos, dot_r, color);
+                                    if !sat.used {
+                                        painter.circle_stroke(pos, dot_r, egui::Stroke::new(1.0, color));
+                                    }
+                                    painter.text(pos + egui::vec2(dot_r + 2.0, -dot_r), egui::Align2::LEFT_BOTTOM, format!("{}", sat.svid), font_mono.clone(), egui::Color32::DARK_GRAY);
+                                }
+
+                                // 右: 卫星列表 + 图例, 空间不足时可滚动
+                                egui::ScrollArea::vertical()
+                                    .max_width(250.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.strong("卫星列表:");
+                                            egui::Grid::new("sat_grid").num_columns(5).striped(true).show(ui, |ui| {
+                                                ui.label("SV");
+                                                ui.label("仰角");
+                                                ui.label("方位");
+                                                ui.label("SNR");
+                                                ui.label("用");
+                                                ui.end_row();
+                                                for sat in &g.sats {
+                                                    ui.colored_label(sat.constellation.color(), format!("{}", sat.svid));
+                                                    ui.label(format!("{:.0}°", sat.elevation));
+                                                    ui.label(format!("{:.0}°", sat.azimuth));
+                                                    ui.label(format!("{:.0}", sat.snr));
+                                                    ui.label(if sat.used { "✓" } else { "" });
+                                                    ui.end_row();
+                                                }
+                                            });
+                                            ui.add_space(6.0);
+                                            ui.separator();
+                                            ui.strong("图例说明:");
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label("星座:");
+                                                for c in [Const::Gps, Const::Glonass, Const::Beidou, Const::Galileo, Const::Qzss] {
+                                                    ui.colored_label(c.color(), "●");
+                                                    ui.label(c.label());
+                                                }
+                                            });
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label("圆环:");
+                                                ui.label("外圈=地平线(0°)  中圈=30°  内圈=60°  中心=天顶(90°)");
+                                            });
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label("方位:");
+                                                ui.label("上=N(北)  右=E(东)  下=S(南)  左=W(西)");
+                                            });
+                                        });
+                                    });
+                            });
+                        });
+                });
+        }
+
+        // ---- 独立窗口: NMEA 解析结果 ----
+        if self.show_parse_result {
+            let g = &self.state.gps;
+            egui::Window::new("📋 NMEA 解析结果")
+                .open(&mut self.show_parse_result)
+                .default_size(egui::vec2(440.0, 420.0))
+                .resizable(true)
+                .min_size(egui::vec2(300.0, 260.0))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        let has_fix = g.fix_quality > 0 || g.fix_valid;
+                        ui.horizontal(|ui| {
+                            ui.strong("GPS 状态:");
+                            if has_fix {
+                                ui.colored_label(egui::Color32::GREEN, "● 已定位");
+                            } else {
+                                ui.colored_label(egui::Color32::from_rgb(180, 120, 0), "● 定位中");
+                            }
+                        });
+                        ui.add_space(4.0);
+                        egui::Grid::new("parse_result_grid").num_columns(2).striped(true).show(ui, |ui| {
+                            ui.label("日期");
+                            ui.label(format!("{}", if g.date.is_empty() { "--" } else { &g.date }));
+                            ui.end_row();
+                            ui.label("UTC 时间");
+                            ui.label(format!("{}", if g.time.is_empty() { "--:--:--" } else { &g.time }));
+                            ui.end_row();
+                            ui.label("纬度");
+                            ui.label(format!("{:.6}°", g.latitude));
+                            ui.end_row();
+                            ui.label("经度");
+                            ui.label(format!("{:.6}°", g.longitude));
+                            ui.end_row();
+                            ui.label("海拔");
+                            ui.label(format!("{:.1} m", g.altitude));
+                            ui.end_row();
+                            ui.label("速度");
+                            ui.label(format!("{:.2} km/h  ({:.2} 节)", g.speed_kmh, g.speed_knots));
+                            ui.end_row();
+                            ui.label("真航向");
+                            ui.label(format!("{:.1}°", g.track_deg));
+                            ui.end_row();
+                            if g.mag_heading != 0.0 {
+                                ui.label("磁航向");
+                                ui.label(format!("{:.1}°", g.mag_heading));
+                                ui.end_row();
+                            }
+                            ui.label("HDOP");
+                            ui.label(format!("{:.1}", g.hdop));
+                            ui.end_row();
+                            ui.label("VDOP");
+                            ui.label(format!("{:.1}", g.vdop));
+                            ui.end_row();
+                            ui.label("PDOP");
+                            ui.label(format!("{:.1}", g.pdop));
+                            ui.end_row();
+                            ui.label("定位质量");
+                            ui.label(match g.fix_quality {
+                                0 => "无效", 1 => "GPS", 2 => "DGPS", _ => "未知"
+                            });
+                            ui.end_row();
+                            ui.label("卫星 (用/见)");
+                            ui.label(format!("{} / {}", g.satellites_used, g.satellites_in_view));
+                            ui.end_row();
+                            if g.pressure_hpa > 0.0 {
+                                ui.label("气压");
+                                ui.label(format!("{:.1} hPa", g.pressure_hpa));
+                                ui.end_row();
+                            }
+                            if g.declination != 0.0 {
+                                ui.label("磁偏角");
+                                ui.label(format!("{:.1}{}", g.declination, if g.declination_east { "E" } else { "W" }));
+                                ui.end_row();
+                            }
+                        });
+                        if g.latitude != 0.0 && g.longitude != 0.0 {
+                            ui.add_space(6.0);
+                            let (glat, glon) = wgs84_to_gcj02(g.latitude, g.longitude);
+                            let (blat, blon) = wgs84_to_bd09(g.latitude, g.longitude);
+                            ui.horizontal(|ui| {
+                                ui.colored_label(egui::Color32::from_rgb(100, 100, 160),
+                                    format!("GCJ02: {:.6}, {:.6}", glat, glon));
+                            });
+                            ui.horizontal(|ui| {
+                                ui.colored_label(egui::Color32::from_rgb(160, 100, 100),
+                                    format!("BD09: {:.6}, {:.6}", blat, blon));
+                            });
+                        }
+                    });
+                });
+        }
     }
 }
 
