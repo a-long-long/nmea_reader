@@ -1,0 +1,14 @@
+[package]
+name = "nmea_reader"
+version = "0.1.0"
+edition = "2021"
+description = "蓝牙 NMEA GPS 数据接收器"
+
+[dependencies]
+eframe = "0.27"
+egui = "0.27"
+egui_plot = "0.27"
+crossbeam-channel = "0.5"
+bluer = { version = "0.17", features = ["rfcomm", "bluetoothd"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+futures = "0.3"
